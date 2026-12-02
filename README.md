@@ -28,6 +28,18 @@ const article = Record({
 Tuples preserve order. Records are unordered, so Records with the same fields
 and values are the same canonical value regardless of field insertion order.
 
+## Diffing values
+
+`diff` is a pure helper exported by `odbx/helpers`. It compares two ODBX values
+and returns `null` when they are equal. A change is `["+", newValue]`,
+`["-", oldValue]`, or `["#", oldValue, newValue]`. Changed Records and Tuples use
+`["#", children]`, with plain object fields or ordered `[oldIndex, change]`
+pairs respectively. For example, appending two values to a one-element Tuple
+produces `["#", [[1, ["+", first]], [1, ["+", second]]]]`.
+
+Tuple comparison currently matches positions; alignment of insertions and
+deletions within a Tuple is a later phase.
+
 ## Creating a database
 
 Define the database's entity types in a JavaScript module. Its export names
