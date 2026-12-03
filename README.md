@@ -31,7 +31,7 @@ and values are the same canonical value regardless of field insertion order.
 ## Diffing values
 
 `diff` is a pure helper exported by `odbx/helpers`. It compares two ODBX values
-and returns `null` when they are equal. A change is `["+", newValue]`,
+and always returns an array: `["="]` when they are equal, `["+", newValue]`,
 `["-", oldValue]`, or `["#", oldValue, newValue]`. Changed Records and Tuples use
 `["#", children]`, with plain object fields or ordered `[oldIndex, change]`
 pairs respectively. For example, appending two values to a one-element Tuple

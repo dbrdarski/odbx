@@ -3,10 +3,10 @@ import test from "node:test";
 import { diff, Record, Tuple } from "odbx/helpers";
 
 test("diff skips equal canonical values and NaN", () => {
-  assert.equal(diff(NaN, NaN), null);
-  assert.equal(diff(Tuple(NaN), Tuple(NaN)), null);
-  assert.equal(diff(Record({ value: NaN }), Record({ value: NaN })), null);
-  assert.equal(diff(-0, 0), null);
+  assert.deepEqual(diff(NaN, NaN), ["="]);
+  assert.deepEqual(diff(Tuple(NaN), Tuple(NaN)), ["="]);
+  assert.deepEqual(diff(Record({ value: NaN }), Record({ value: NaN })), ["="]);
+  assert.deepEqual(diff(-0, 0), ["="]);
   assert.deepEqual(diff(false, true), ["#", false, true]);
 });
 
@@ -57,6 +57,16 @@ test("diff aligns shifted Tuple values", () => {
     ["#", [[0, ["+", 0]]]]);
   assert.deepEqual(diff(Tuple(large, 2), Tuple(2, large)),
     ["#", [[0, ["+", 2]], [1, ["-", 2]]]]);
+});
+
+test("diff aligns long Tuple removals without stack overflow", () => {
+  const length = 12_000;
+  const values = Array.from({ length }, (_, index) => index);
+  const changes = diff(Tuple(...values), Tuple())[1];
+
+  assert.equal(changes.length, length);
+  assert.deepEqual(changes[0], [0, ["-", 0]]);
+  assert.deepEqual(changes.at(-1), [length - 1, ["-", length - 1]]);
 });
 
 test("diff keeps aligned Records and Tuples granular", () => {
