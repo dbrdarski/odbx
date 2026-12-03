@@ -38,13 +38,44 @@ test("diff treats __proto__ as an ordinary Record field", () => {
   assert.deepEqual(fields.__proto__, ["#", 1, 2]);
 });
 
-test("diff uses original Tuple indices for positional changes and tails", () => {
+test("diff uses original Tuple indices for changes and tails", () => {
   assert.deepEqual(diff(Tuple("a", "b"), Tuple("x", "b")),
     ["#", [[0, ["#", "a", "x"]]]]);
   assert.deepEqual(diff(Tuple("a"), Tuple("a", "b", "c")),
     ["#", [[1, ["+", "b"]], [1, ["+", "c"]]]]);
   assert.deepEqual(diff(Tuple("a", "b", "c"), Tuple("a")),
     ["#", [[1, ["-", "b"]], [2, ["-", "c"]]]]);
+});
+
+test("diff aligns shifted Tuple values", () => {
+  const values = Array.from({ length: 100 }, (_, index) => index);
+  const large = Record(Object.fromEntries(values.map(i => [`k${i}`, i])));
+
+  assert.deepEqual(diff(Tuple(...values), Tuple(...values.slice(1))),
+    ["#", [[0, ["-", 0]]]]);
+  assert.deepEqual(diff(Tuple(...values.slice(1)), Tuple(...values)),
+    ["#", [[0, ["+", 0]]]]);
+  assert.deepEqual(diff(Tuple(large, 2), Tuple(2, large)),
+    ["#", [[0, ["+", 2]], [1, ["-", 2]]]]);
+});
+
+test("diff keeps aligned Records and Tuples granular", () => {
+  assert.deepEqual(diff(Tuple(Record({ a: 1 })), Tuple(Record({ a: 2 }))),
+    ["#", [[0, ["#", { a: ["#", 1, 2] }]]]]);
+  assert.deepEqual(diff(Tuple(Record()), Tuple(Record({ a: 1, b: 2, c: 3 }))),
+    ["#", [[0, ["#", { a: ["+", 1], b: ["+", 2], c: ["+", 3] }]]]]);
+  assert.deepEqual(
+    diff(Tuple(Record({ page: Tuple("a", "b") })),
+      Tuple(Record({ page: Tuple("x", "a", "b") }))),
+    ["#", [[0, ["#", { page: ["#", [[0, ["+", "x"]]]] }]]]]
+  );
+});
+
+test("diff keeps insert order and the earlier duplicate match", () => {
+  assert.deepEqual(diff(Tuple("a", "c"), Tuple("a", "b", "d", "c")),
+    ["#", [[1, ["+", "b"]], [1, ["+", "d"]]]]);
+  assert.deepEqual(diff(Tuple("a", "a"), Tuple("a")),
+    ["#", [[1, ["-", "a"]]]]);
 });
 
 test("diff retains both original values when their kinds differ", () => {

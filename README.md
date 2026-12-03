@@ -37,8 +37,12 @@ and returns `null` when they are equal. A change is `["+", newValue]`,
 pairs respectively. For example, appending two values to a one-element Tuple
 produces `["#", [[1, ["+", first]], [1, ["+", second]]]]`.
 
-Tuple comparison currently matches positions; alignment of insertions and
-deletions within a Tuple is a later phase.
+Tuple comparison aligns ordered entries, so removing an early value reports
+just that removal. Alignment compares paired edits, removals, and insertions
+by a structural weight: a primitive weighs 1; a Record or Tuple weighs 1
+plus one for each key or index and the mass of each child. A granular diff
+counts only changed containers, keys or indices, and values. Equal-weight
+paths prefer pairing, then removal, then insertion.
 
 ## Creating a database
 
