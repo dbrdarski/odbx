@@ -1,5 +1,21 @@
 import { Record, Tuple } from "./values.mjs"
 
+const weakMemo = (writeHandler, memo = new WeakMap) => key =>{
+  if (memo.has(key)) return memo.get(key)
+  const value = writeHandler(key)
+  memo.set(key, value)
+  return value
+}
+
+const equal = (before, after) =>
+  before === after || (Number.isNaN(before) && Number.isNaN(after))
+
+const sumChildren = (x, y) => x + y + 1
+const container = value => value instanceof Record || value instanceof Tuple
+
+const objectMass = weakMemo(value => Object.values(value).map(mass).reduce(sumChildren, 0))
+const mass = value => 1 + container(value) ? objectMass(value) : 0
+
 const diffField = (before, after, key) =>
   !Object.hasOwn(before, key) ? ["+", after[key]] :
   !Object.hasOwn(after, key) ? ["-", before[key]] :
