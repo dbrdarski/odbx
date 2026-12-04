@@ -48,26 +48,46 @@ const availableSteps = (before, after, i, j) => [
 ].filter(Boolean)
 
 const stepWeight = delta => delta === equals ? 0 : 1 + diffWeight(delta)
-const gapCost = value => 1 + mass(value)
+const unsafeCost = Symbol("unsafe structural cost")
+const checkCost = cost => {
+  if (!Number.isSafeInteger(cost) || cost < 0) throw unsafeCost
+  return cost
+}
+const gapCost = value => checkCost(1 + mass(value))
 const sameKind = (before, after) =>
   before instanceof Record && after instanceof Record ||
   before instanceof Tuple && after instanceof Tuple
+const keysOf = (before, after) =>
+  [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()
+const recordCost = (before, after) => {
+  const cost = keysOf(before, after).map(key =>
+    !Object.hasOwn(before, key) ? gapCost(after[key]) :
+    !Object.hasOwn(after, key) ? gapCost(before[key]) :
+    pairCost(before[key], after[key]))
+    .reduce((total, child) => checkCost(total + child), 0)
+  return cost ? checkCost(2 + cost) : 0
+}
+const tupleCost = (before, after) => {
+  const cost = alignmentCost(before, after, alignmentBand(before, after))
+  return cost ? checkCost(2 + cost) : 0
+}
 const nestedPairCost = weakMemo(before =>
-  weakMemo(after => stepWeight(diff(before, after))))
+  weakMemo(after => before instanceof Record ?
+    recordCost(before, after) : tupleCost(before, after)))
 const pairCost = (before, after) =>
   equal(before, after) ? 0 :
   sameKind(before, after) ? nestedPairCost(before)(after) :
-  1 + (mass(before) + mass(after))
+  checkCost(1 + checkCost(mass(before) + mass(after)))
 
 const sumRange = (from, to, weight) => {
-  const step = (i, total = 0) =>
-    i === to ? total : () => step(i + 1, total + weight(i))
-  return trampoline(step(from))
+  let total = 0
+  for (let i = from; i < to; i++) total = checkCost(total + weight(i))
+  return total
 }
 
 const countWhile = (limit, matches) => {
-  const scan = index => index < limit && matches(index) ? () => scan(index + 1) : index
-  return trampoline(scan(0))
+  for (let i = 0; i < limit; i++) if (!matches(i)) return i
+  return limit
 }
 
 const feasibleCost = (before, after) => {
@@ -78,9 +98,9 @@ const feasibleCost = (before, after) => {
   const beforeEnd = n - suffix, afterEnd = m - suffix
   const pairedEnd = Math.min(beforeEnd, afterEnd)
 
-  return sumRange(prefix, pairedEnd, i => pairCost(before[i], after[i])) +
+  return checkCost(sumRange(prefix, pairedEnd, i => pairCost(before[i], after[i])) +
     sumRange(pairedEnd, beforeEnd, i => gapCost(before[i])) +
-    sumRange(pairedEnd, afterEnd, i => gapCost(after[i]))
+    sumRange(pairedEnd, afterEnd, i => gapCost(after[i])))
 }
 
 const neighborCost = (before, after, removes, inserts, limit) => {
@@ -96,10 +116,10 @@ const neighborCost = (before, after, removes, inserts, limit) => {
   }
   const walk = (i = 0, j = 0, cost = 0) => {
     if (cost >= limit) return limit
-    if (i === n) return cost + sumRange(j, m, index => inserts[index])
-    if (j === m) return cost + sumRange(i, n, index => removes[index])
+    if (i === n) return checkCost(cost + sumRange(j, m, index => inserts[index]))
+    if (j === m) return checkCost(cost + sumRange(i, n, index => removes[index]))
     const [nextI, nextJ, weight] = next(i, j)
-    return () => walk(nextI, nextJ, cost + weight)
+    return () => walk(nextI, nextJ, checkCost(cost + weight))
   }
   return trampoline(walk())
 }
@@ -114,59 +134,107 @@ const alignmentBand = (before, after) => {
   const inserts = Array.from(after, gapCost)
   const minRemove = removes.reduce((min, cost) => Math.min(min, cost), Infinity)
   const minInsert = inserts.reduce((min, cost) => Math.min(min, cost), Infinity)
-  const gapPair = minRemove + minInsert
+  const gapPair = checkCost(minRemove + minInsert)
   const difference = n - m
-  const mandatory = Math.max(difference, 0) * minRemove +
-    Math.max(-difference, 0) * minInsert
-  if (!Number.isSafeInteger(feasible) ||
-      !removes.every(Number.isSafeInteger) || !inserts.every(Number.isSafeInteger) ||
-      !Number.isSafeInteger(gapPair) || !Number.isSafeInteger(mandatory)) return full
+  const mandatory = checkCost(Math.max(difference, 0) * minRemove +
+    Math.max(-difference, 0) * minInsert)
   if (n === m && feasible < gapPair) return [0, 0]
 
   const bound = Math.min(feasible, neighborCost(before, after, removes, inserts, feasible))
   // Each extra removal requires an insertion, costing at least gapPair.
   const extra = Math.floor((bound - mandatory) / gapPair)
-  return Number.isSafeInteger(extra) && extra >= 0 ?
-    [Math.min(0, difference) - extra, Math.max(0, difference) + extra] : full
+  checkCost(extra)
+  return [Math.min(0, difference) - extra, Math.max(0, difference) + extra,
+    removes, inserts]
 }
-
-const costAt = (memo, highK, i, j) =>
-  memo[i]?.[j - Math.max(0, i - highK)] ?? Infinity
 
 const descending = (from, to) =>
   Array.from({ length: Math.max(0, from - to + 1) }, (_, index) => from - index)
 
-const alignmentCosts = (before, after, [lowK, highK]) => {
+const readCost = (row, start, end, j) =>
+  j < start || j > end ? Infinity : row[j - start]
+
+const alignmentCost = (before, after, [lowK, highK, removes, inserts], directions) => {
+  const n = before.length, m = after.length
+  if (!n) return sumRange(0, m, i => gapCost(after[i]))
+  if (!m) return sumRange(0, n, i => gapCost(before[i]))
+  if (!directions && n === m && lowK === 0 && highK === 0)
+    return sumRange(0, n, i => pairCost(before[i], after[i]))
+
   const low = i => Math.max(0, i - highK)
-  const high = i => Math.min(after.length, i - lowK)
-  const memo = Array.from({ length: before.length + 1 }, () => [])
-  descending(before.length, 0).forEach(i => descending(high(i), low(i)).forEach(j => {
-    memo[i][j - low(i)] = i === before.length && j === after.length ? 0 :
-      Math.min(
-        i < before.length && j < after.length ?
-          pairCost(before[i], after[j]) + costAt(memo, highK, i + 1, j + 1) : Infinity,
-        i < before.length ? gapCost(before[i]) + costAt(memo, highK, i + 1, j) : Infinity,
-        j < after.length ? gapCost(after[j]) + costAt(memo, highK, i, j + 1) : Infinity
-      )
+  const high = i => Math.min(m, i - lowK)
+  const capacity = Math.min(m + 1, highK - lowK + 1)
+  const [costs,, start, end] = descending(n, 0).reduce(([next, row, nextStart, nextEnd], i) => {
+    const start = low(i), end = high(i)
+    const choices = directions && new Uint8Array(end - start + 1)
+    for (let j = end; j >= start; j--) {
+      const paired = readCost(next, nextStart, nextEnd, j + 1)
+      const removed = readCost(next, nextStart, nextEnd, j)
+      const inserted = readCost(row, start, end, j + 1)
+      const pair = i < n && j < m && paired !== Infinity ?
+        pairCost(before[i], after[j]) + paired : Infinity
+      const remove = i < n ? removes[i] + removed : Infinity
+      const insert = j < m ? inserts[j] + inserted : Infinity
+      const cost = i === n && j === m ? 0 : Math.min(pair, remove, insert)
+      row[j - start] = cost === Infinity ? cost : checkCost(cost)
+      if (choices) choices[j - start] = pair === cost ? 0 : remove === cost ? 1 : 2
+    }
+    if (directions) directions[i] = choices
+    return [row, next, start, end]
+  }, [new Float64Array(capacity), new Float64Array(capacity), 0, -1])
+  return checkCost(readCost(costs, start, end, 0))
+}
+
+const collectChanges = (before, after, directions, highK, i = 0, j = 0, changes = []) => {
+  if (i === before.length && j === after.length) return changes
+  const choice = directions[i][j - Math.max(0, i - highK)]
+  const delta = choice === 0 ? diff(before[i], after[j]) :
+    choice === 1 ? ["-", before[i]] : ["+", after[j]]
+  if (delta !== equals) changes.push([i, delta])
+  return () => collectChanges(before, after, directions, highK,
+    i + (choice !== 2), j + (choice !== 1), changes)
+}
+
+const unboundedCosts = (before, after) => {
+  const n = before.length, m = after.length
+  const memo = Array.from({ length: n + 1 }, () => [])
+  descending(n, 0).forEach(i => descending(m, 0).forEach(j => {
+    memo[i][j] = i === n && j === m ? 0 :
+      Math.min(...availableSteps(before, after, i, j).map(({ delta, next }) =>
+        stepWeight(delta) + memo[next[0]][next[1]]))
   }))
   return memo
 }
 
-const collectChanges = (before, after, memo, highK, i = 0, j = 0, changes = []) => {
+const collectUnbounded = (before, after, memo, i = 0, j = 0, changes = []) => {
   if (i === before.length && j === after.length) return changes
   const { delta, next } = availableSteps(before, after, i, j).find(({ delta, next }) =>
-    stepWeight(delta) + costAt(memo, highK, ...next) === costAt(memo, highK, i, j))
+    stepWeight(delta) + memo[next[0]][next[1]] === memo[i][j])
   if (delta !== equals) changes.push([i, delta])
-  return () => collectChanges(before, after, memo, highK, ...next, changes)
+  return () => collectUnbounded(before, after, memo, ...next, changes)
 }
 
 const align = (before, after) => {
-  const band = alignmentBand(before, after)
-  if (before.length === after.length && band[0] === 0 && band[1] === 0)
-    return Array.from(before, (value, i) => [i, diff(value, after[i])])
-      .filter(([, delta]) => delta !== equals)
-  return trampoline(collectChanges(before, after,
-    alignmentCosts(before, after, band), band[1]))
+  const n = before.length, m = after.length
+  if (!n || !m) return Array.from(n ? before : after,
+    (value, i) => [n ? i : 0, [n ? "-" : "+", value]])
+  try {
+    const band = alignmentBand(before, after)
+    if (n === m && band[0] === 0 && band[1] === 0) {
+      const changes = []
+      for (let i = 0; i < n; i++) {
+        const delta = diff(before[i], after[i])
+        if (delta !== equals) changes.push([i, delta])
+      }
+      return changes
+    }
+    const directions = []
+    alignmentCost(before, after, band, directions)
+    return trampoline(collectChanges(before, after, directions, band[1]))
+  } catch (error) {
+    if (error !== unsafeCost) throw error
+    return trampoline(collectUnbounded(before, after, unboundedCosts(before, after)))
+  }
 }
 
 const diffField = (before, after, key) =>
@@ -175,8 +243,7 @@ const diffField = (before, after, key) =>
   diff(before[key], after[key])
 
 const diffRecord = (before, after) => {
-  const changes = [...new Set([...Object.keys(before), ...Object.keys(after)])]
-    .sort()
+  const changes = keysOf(before, after)
     .map(key => [key, diffField(before, after, key)])
     .filter(([, change]) => change !== equals)
 
