@@ -1,101 +1,115 @@
 import { Record, Tuple } from "./values.mjs"
-
-const weakMemo = (writeHandler, memo = new WeakMap) => key => {
-  if (memo.has(key)) return memo.get(key)
-  const value = writeHandler(key)
-  memo.set(key, value)
-  return value
-}
+import { alignTuple } from "./tuple-alignment.mjs"
+import { diff as legacyDiff } from "./diff-legacy.mjs"
 
 const equal = (before, after) =>
   before === after || (Number.isNaN(before) && Number.isNaN(after))
 const equals = Object.freeze(["="])
-
-const sumChildren = (x, y) => x + y + 1
 const container = value => value instanceof Record || value instanceof Tuple
-
-const objectMass = weakMemo(value => Object.values(value).map(mass).reduce(sumChildren, 0))
-const mass = value => 1 + (container(value) ? objectMass(value) : 0)
-
-const replacedWeight = (before, after) => mass(before) + mass(after)
-const nestedWeight = children => children.map(diffWeight).reduce(sumChildren, 1)
-
-const diffWeight = ([operation, payload, ...rest]) => {
-  switch (operation) {
-    case "=": return 0
-    case "+":
-    case "-": return mass(payload)
-    case "#": {
-      if (rest.length) return replacedWeight(payload, ...rest)
-      return nestedWeight(Array.isArray(payload)
-        ? payload.map(([, child]) => child)
-        : Object.values(payload)
-      )
-    }
-  }
+const unsafeCost = Symbol("unsafe structural integer cost")
+const checkCost = cost => {
+  if (!Number.isSafeInteger(cost) || cost < 0) throw unsafeCost
+  return cost
 }
 
-const trampoline = result => {
-  while (typeof result === "function") result = result()
+// Canonical values reuse their structural mass across calls. Pair scores below
+// are scoped to one diff so comparisons do not retain unrelated value pairs.
+const masses = new WeakMap()
+const mass = value => {
+  if (!container(value)) return 1
+  if (masses.has(value)) return masses.get(value)
+  let children = 0
+  for (const child of Object.values(value))
+    children = checkCost(children + mass(child) + 1)
+  const result = checkCost(1 + children)
+  masses.set(value, result)
   return result
 }
+const gapCost = value => checkCost(1 + mass(value))
+const keysOf = (before, after) =>
+  [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()
 
-const availableSteps = (before, after, i, j) => [
-  i < before.length && j < after.length &&
-    { delta: diff(before[i], after[j]), next: [i + 1, j + 1] },
-  i < before.length && { delta: ["-", before[i]], next: [i + 1, j] },
-  j < after.length && { delta: ["+", after[j]], next: [i, j + 1] },
-].filter(Boolean)
+export function diff(before, after) {
+  if (equal(before, after)) return equals
+  const pairScores = new WeakMap()
+  const scoring = { equal, pairCost, gapCost, checkCost, trace: false }
+  const tracing = { ...scoring, trace: true }
 
-const stepWeight = delta => delta === equals ? 0 : 1 + diffWeight(delta)
+  // A pair costs zero when equal, otherwise 1 + its original delta weight.
+  // Search computes only this number; selected pairs get deltas in emit().
+  function pairCost(before, after) {
+    if (equal(before, after)) return 0
+    const records = before instanceof Record && after instanceof Record
+    const tuples = before instanceof Tuple && after instanceof Tuple
+    if (!records && !tuples)
+      return checkCost(1 + checkCost(mass(before) + mass(after)))
 
-const alignmentCosts = (before, after) => {
-  const width = after.length + 1
-  const memo = Array.from({ length: before.length + 1 }, () => [])
-  const fill = index => {
-    if (index < 0) return memo
-    const i = Math.floor(index / width)
-    const j = index % width
-    memo[i][j] = i === before.length && j === after.length ? 0 :
-      Math.min(...availableSteps(before, after, i, j).map(({ delta, next }) =>
-        stepWeight(delta) + memo[next[0]][next[1]]))
-    return () => fill(index - 1)
+    let row = pairScores.get(before)
+    if (row?.has(after)) return row.get(after)
+    if (!row) pairScores.set(before, row = new WeakMap())
+    let score
+    if (records) {
+      let weight = 1, changed = false
+      for (const key of keysOf(before, after)) {
+        const cost = !Object.hasOwn(before, key) ? gapCost(after[key]) :
+          !Object.hasOwn(after, key) ? gapCost(before[key]) :
+          pairCost(before[key], after[key])
+        if (cost !== 0) {
+          changed = true
+          weight = checkCost(weight + cost)
+        }
+      }
+      score = changed ? checkCost(1 + weight) : 0
+    } else {
+      const { cost } = alignTuple(before, after, scoring)
+      score = cost === 0 ? 0 : checkCost(2 + cost)
+    }
+    row.set(after, score)
+    return score
   }
-  return trampoline(fill((before.length + 1) * width - 1))
+
+  function emit(before, after) {
+    if (equal(before, after)) return equals
+    if (before instanceof Record && after instanceof Record) {
+      const changes = []
+      for (const key of keysOf(before, after)) {
+        const delta = !Object.hasOwn(before, key) ? ["+", after[key]] :
+          !Object.hasOwn(after, key) ? ["-", before[key]] :
+          emit(before[key], after[key])
+        if (delta !== equals) changes.push([key, delta])
+      }
+      return changes.length ? ["#", Object.fromEntries(changes)] : equals
+    }
+    if (before instanceof Tuple && after instanceof Tuple) {
+      const { actions } = alignTuple(before, after, tracing)
+      const changes = []
+      let i = 0, j = 0
+      for (const action of actions) {
+        if (action === 0) {
+          const delta = emit(before[i], after[j])
+          if (delta !== equals) changes.push([i, delta])
+          i++
+          j++
+        } else if (action === 1) {
+          changes.push([i, ["-", before[i]]])
+          i++
+        } else {
+          changes.push([i, ["+", after[j]]])
+          j++
+        }
+      }
+      return changes.length ? ["#", changes] : equals
+    }
+    return ["#", before, after]
+  }
+
+  try {
+    return emit(before, after)
+  } catch (error) {
+    if (error !== unsafeCost) throw error
+    // A compact shared DAG can have an unfolded mass beyond safe integers.
+    // Retain the original Number arithmetic there, without applying the band.
+    const delta = legacyDiff(before, after)
+    return delta[0] === "=" ? equals : delta
+  }
 }
-
-const collectChanges = (before, after, memo, i = 0, j = 0, changes = []) => {
-  if (i === before.length && j === after.length) return changes
-  const { delta, next } = availableSteps(before, after, i, j).find(({ delta, next }) =>
-    stepWeight(delta) + memo[next[0]][next[1]] === memo[i][j])
-  if (delta !== equals) changes.push([i, delta])
-  return () => collectChanges(before, after, memo, ...next, changes)
-}
-
-const align = (before, after) =>
-  trampoline(collectChanges(before, after, alignmentCosts(before, after)))
-
-const diffField = (before, after, key) =>
-  !Object.hasOwn(before, key) ? ["+", after[key]] :
-  !Object.hasOwn(after, key) ? ["-", before[key]] :
-  diff(before[key], after[key])
-
-const diffRecord = (before, after) => {
-  const changes = [...new Set([...Object.keys(before), ...Object.keys(after)])]
-    .sort()
-    .map(key => [key, diffField(before, after, key)])
-    .filter(([, change]) => change !== equals)
-
-  return changes.length ? ["#", Object.fromEntries(changes)] : equals
-}
-
-const diffTuple = (before, after) => {
-  const changes = align(before, after)
-  return changes.length ? ["#", changes] : equals
-}
-
-export const diff = (before, after) =>
-  equal(before, after) ? equals :
-  before instanceof Record && after instanceof Record ? diffRecord(before, after) :
-  before instanceof Tuple && after instanceof Tuple ? diffTuple(before, after) :
-  ["#", before, after]

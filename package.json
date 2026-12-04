@@ -9,7 +9,9 @@
     "./helpers": "./src/helpers.mjs"
   },
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "test:diff": "node scripts/validate-diff.mjs",
+    "bench:diff": "node scripts/benchmark-diff.mjs"
   },
   "engines": {
     "node": ">=22"

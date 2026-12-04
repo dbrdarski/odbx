@@ -4,3 +4,4 @@ coverage/
 tmp/
 .tmp/
 *.tmp
+benchmark-results/

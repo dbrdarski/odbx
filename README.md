@@ -44,6 +44,17 @@ plus one for each key or index and the mass of each child. A granular diff
 counts only changed containers, keys or indices, and values. Equal-weight
 paths prefer pairing, then removal, then insertion.
 
+The alignment searches with numeric structural scores, caches repeated
+canonical value pairs within each call, and restricts the matrix to a
+mathematically certified band. Identity matches establish cheap valid
+alignments that bound the search; they do not force a particular match.
+Small edits can therefore avoid most or all matrix work while retaining the
+same weights, tie order, and deltas. Broad changes can still require quadratic
+work. Deep structural traversal remains recursive.
+
+See [Tuple alignment](docs/tuple-alignment.md) for the scoring rules, band
+proof, implementation limits, and reproducible comparison commands.
+
 ## Creating a database
 
 Define the database's entity types in a JavaScript module. Its export names
