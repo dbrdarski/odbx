@@ -55,8 +55,29 @@ test("diff aligns shifted Tuple values", () => {
     ["#", [[0, ["-", 0]]]]);
   assert.deepEqual(diff(Tuple(...values.slice(1)), Tuple(...values)),
     ["#", [[0, ["+", 0]]]]);
+  assert.deepEqual(diff(Tuple(...values), Tuple(...values.slice(1), 0)),
+    ["#", [[0, ["-", 0]], [100, ["+", 0]]]]);
   assert.deepEqual(diff(Tuple(large, 2), Tuple(2, large)),
     ["#", [[0, ["+", 2]], [1, ["-", 2]]]]);
+});
+
+test("diff keeps the cheapest granular edits across a shared identity", () => {
+  const anchor = Record(Object.fromEntries(
+    Array.from({ length: 8 }, (_, i) => [`k${i}`, 0])));
+  const before = Tuple(anchor, Record({ ...anchor, k0: 1 }));
+  const after = Tuple(Record({ ...anchor, k1: 1 }), anchor);
+
+  assert.deepEqual(diff(before, after), ["#", [
+    [0, ["#", { k1: ["#", 0, 1] }]],
+    [1, ["#", { k0: ["#", 1, 0] }]],
+  ]]);
+});
+
+test("diff keeps the old alignment when structural mass is unsafe", () => {
+  const enormous = Array.from({ length: 54 }).reduce(value => Tuple(value, value), 0);
+
+  assert.deepEqual(diff(Tuple(enormous, 0), Tuple(1, enormous)),
+    ["#", [[0, ["+", 1]], [1, ["-", 0]]]]);
 });
 
 test("diff aligns long Tuple removals without stack overflow", () => {

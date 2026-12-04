@@ -44,6 +44,11 @@ plus one for each key or index and the mass of each child. A granular diff
 counts only changed containers, keys or indices, and values. Equal-weight
 paths prefer pairing, then removal, then insertion.
 
+Alignment uses a valid path cost and minimum removal and insertion costs to
+limit the search to paths that could tie or improve that cost. Small edits and
+shifts can avoid most of the matrix; broad changes can still need the full
+matrix. Unsafe weight arithmetic also uses the full matrix.
+
 ## Creating a database
 
 Define the database's entity types in a JavaScript module. Its export names
